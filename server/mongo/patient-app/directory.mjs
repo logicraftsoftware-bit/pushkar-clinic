@@ -280,10 +280,15 @@ export function registerDirectory(router) {
     { public: true }
   );
   const listDoctors = async (req, res) => {
+    const city = z.string().trim().max(100).prefault('').parse(req.query.city);
     const clinic = req.params.clinicId ?? req.query.clinic_id,
       tenant = clinic ? uuid.parse(clinic) : null,
       ids = await publishedIds();
     if (tenant && !ids.includes(tenant)) throw fail('Clinic not found.', 404);
+    const locationIds = city ? await db.collection('hospitals').distinct('id', {
+      id: { $in: tenant ? [tenant] : ids },
+      city: { $regex: '^' + escapeSearch(city) + '$', $options: 'i' },
+    }) : null;
     const branch = req.query.branch_id ? uuid.parse(req.query.branch_id) : null,
       specialty = req.query.specialty_id
         ? uuid.parse(req.query.specialty_id)
@@ -296,7 +301,7 @@ export function registerDirectory(router) {
         .parse(req.query.q)
         .toLowerCase();
     const filter = {
-        tenant_id: tenant ?? { $in: ids },
+      tenant_id: locationIds ? { $in: locationIds } : tenant ?? { $in: ids },
         staff_type: 'Doctor',
         status: 'Active',
         ...(branch ? { branch_ids: branch } : {}),

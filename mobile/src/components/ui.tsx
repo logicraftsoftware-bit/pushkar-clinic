@@ -101,6 +101,7 @@ export function Screen({
   scroll = true,
   right,
   immersive = false,
+  header,
 }: React.PropsWithChildren<{
   title?: string;
   footer?: React.ReactNode;
@@ -109,6 +110,7 @@ export function Screen({
   scroll?: boolean;
   right?: React.ReactNode;
   immersive?: boolean;
+  header?: React.ReactNode;
 }>) {
   const nav = useNavigation<Navigation>();
   const [gallery, setGallery] = useState(false);
@@ -123,7 +125,7 @@ export function Screen({
         {focused && (
           <StatusBar barStyle="light-content" />
         )}
-        {title && (
+        {header ?? (title && (
           <View style={[styles.header, light && styles.lightHeader]}>
             {!light && (
               <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -142,7 +144,7 @@ export function Screen({
             <Text numberOfLines={2} style={[styles.headerText, light && styles.clinicHeaderText]}>{title}</Text>
             {right || <View style={{ width: 23 }} />}
           </View>
-        )}
+        ))}
         <View style={[styles.sheet, light && title && styles.clinicSheet, !title && styles.noRound]}>
           {!light && (
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>

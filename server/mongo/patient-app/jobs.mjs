@@ -67,7 +67,7 @@ export async function runPatientAppJobs() {
     const sessions = await db
         .collection('mobile_sessions')
         .find(
-          { account_id: account.id, expires_at: { $gt: now } },
+          { account_id: account.id, $or: [{ expires_at: null }, { expires_at: { $gt: now } }] },
           { projection: { id: 1 } }
         )
         .toArray(),

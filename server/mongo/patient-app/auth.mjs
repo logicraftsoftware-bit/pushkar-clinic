@@ -31,10 +31,7 @@ function accessToken(account, session) {
       audience,
       subject: account.id,
       algorithm: 'HS256',
-      expiresIn: Math.min(
-        900,
-        Math.floor((session.expires_at.getTime() - Date.now()) / 1000)
-      ),
+      expiresIn: 900,
     }
   );
 }
@@ -45,7 +42,6 @@ async function issue(account, session) {
       account_id: account.id,
       refresh_hash: secretHash(token),
       version: 0,
-      expires_at: new Date(Date.now() + 30 * 86400000),
       created_at: new Date(),
     };
   await db.collection('mobile_sessions').insertOne({ ...row }, { session });
@@ -78,7 +74,7 @@ export async function validateSession(request) {
       id: claims.jti,
       account_id: claims.sub,
       version: claims.version,
-      expires_at: { $gt: new Date() },
+      $or: [{ expires_at: null }, { expires_at: { $gt: new Date() } }],
     }),
     db
       .collection('mobile_accounts')
@@ -311,7 +307,7 @@ route(
       const old = await db.collection('mobile_sessions').findOne(
         {
           refresh_hash: secretHash(req.input.refresh_token),
-          expires_at: { $gt: new Date() },
+          $or: [{ expires_at: null }, { expires_at: { $gt: new Date() } }],
         },
         { session }
       );
@@ -327,7 +323,7 @@ route(
             version: old.version,
             refresh_hash: old.refresh_hash,
           },
-          { $set: { refresh_hash: secretHash(fresh) }, $inc: { version: 1 } },
+          { $set: { refresh_hash: secretHash(fresh) }, $unset: { expires_at: '' }, $inc: { version: 1 } },
           { session, returnDocument: 'after' }
         );
       if (!changed) throw fail('Refresh token was already used.', 401);
@@ -335,10 +331,7 @@ route(
         access_token: accessToken(account, changed),
         refresh_token: fresh,
         token_type: 'Bearer',
-        expires_in: Math.min(
-          900,
-          Math.floor((changed.expires_at.getTime() - Date.now()) / 1000)
-        ),
+        expires_in: 900,
       };
     });
     res.json(result);

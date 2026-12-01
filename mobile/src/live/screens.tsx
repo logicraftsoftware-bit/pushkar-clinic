@@ -5,15 +5,22 @@ import {
   Alert,
   AppState,
   Linking,
+  Image,
+  NativeModules,
+  PermissionsAndroid,
+  Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import Razorpay from 'react-native-razorpay';
 import QRCode from 'react-native-qrcode-svg';
 import { Bell, CalendarPlus, ClipboardList, FileText, HeartPulse, Receipt, Users, UserRound, CircleHelp } from 'lucide-react-native';
+import { Baby, Bone, ChevronDown, ChevronRight, Ear, FlaskConical, Heart, LocateFixed, MapPin, Menu as MenuIcon, Phone, Search, Sparkles, Stethoscope } from 'lucide-react-native';
 import { Button, Field, Screen, SearchBar } from '../components/ui';
 import { DateField } from '../components/DateField';
 import { Avatar, ClinicArt } from '../components/Illustrations';
@@ -434,65 +441,94 @@ function Family() {
   );
 }
 function Home() {
-  const p = usePatient(),
-    nav = useNavigation<Navigation>(),
-    r = useResource<{
-      upcoming_appointments: Appointment[];
-      unread_notifications: number;
-    }>('/home' + query({ patient_id: p.profile?.id }));
-  return (
-    <Screen title="Pushkar Clinic" tab="Home" light>
-      <View style={styles.hero}>
-        <Text style={styles.heroTitle}>Hello, {p.profile?.name || 'welcome'}</Text>
-        <Avatar size={46} />
-      </View>
-      <DataState resource={r} />
-      <View style={styles.shortcuts}>
-        {([
-          ['Clinics', CalendarPlus, 'Book visit'],
-          ['Queue', HeartPulse, 'Live queue'],
-          ['LabReports', ClipboardList, 'Reports'],
-          ['Records', FileText, 'Records'],
-        ] as const).map(([route, Icon, label]) => (
-          <Pressable key={route} style={styles.shortcut} accessibilityRole="button"
-            onPress={() => {
-              if (route === 'Queue') {
-                const upcoming = r.data?.upcoming_appointments[0];
-                if (!upcoming) return nav.navigate('Appointments');
-                p.setAppointment(upcoming);
-              }
-              nav.navigate(route);
-            }}>
-            <Icon size={22} color="#07598e" />
-            <Text style={styles.segmentText}>{label}</Text>
-          </Pressable>
-        ))}
-      </View>
-      <Text style={styles.sectionTitle}>Upcoming appointments</Text>
-      {r.data?.upcoming_appointments.map(row => (
-        <Tile
-          key={row.id}
-          title={row.doctor_name ?? 'Appointment'}
-          subtitle={`${row.appointment_date} ${row.appointment_time} · ${row.status}`}
-          onPress={() => {
-            p.setAppointment(row);
-            nav.navigate('AppointmentDetails');
-          }}
-        />
-      ))}
-      {r.data && !r.data.upcoming_appointments.length && (
-        <Text style={styles.muted}>
-          No upcoming appointments. Find a clinic to book your first visit.
-        </Text>
-      )}
-      <View style={styles.settingsGroup}>
-        <SettingRow title="Find a doctor" icon={HeartPulse} onPress={() => nav.navigate('Doctors')} />
-        <SettingRow title="Notifications" icon={Bell} onPress={() => nav.navigate('Notifications')} />
-        <SettingRow title="Payments & invoices" icon={Receipt} onPress={() => nav.navigate('Invoices')} />
-      </View>
-    </Screen>
-  );
+  const p = usePatient(), nav = useNavigation<Navigation>();
+  const [search, setSearch] = useState('');
+  const [picker, setPicker] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const home = useResource<{ upcoming_appointments: Appointment[]; unread_notifications: number }>('/home' + query({ patient_id: p.profile?.id }));
+  const clinics = useResource<{ data: Clinic[] }>('/clinics?page_size=50');
+  const doctors = useResource<{ data: Doctor[] }>('/doctors' + query({ city: p.city, page_size: '30' }));
+  const cities = [...new Set(list(clinics.data).flatMap(c => c.city?.trim() ? [c.city.trim()] : []))];
+  const nearby = list(clinics.data).filter(c => !p.city || c.city?.trim().toLowerCase() === p.city.toLowerCase());
+  const featured = nearby[0], appointment = home.data?.upcoming_appointments[0];
+  const visible = list(doctors.data).filter(d => !p.city || nearby.some(c => c.id === d.clinic_id));
+  const find = (value = '') => {
+    p.setDoctorSearch(value.trim()); p.setClinic(null); p.setBranch(''); nav.navigate('Doctors');
+  };
+  const openClinic = (c: Clinic) => { p.setClinic(c); p.setBranch(''); nav.navigate('ClinicDetails'); };
+  const visit = (queue = false) => {
+    if (!appointment) return nav.navigate('Appointments');
+    p.setAppointment(appointment); nav.navigate(queue ? 'Queue' : 'AppointmentDetails');
+  };
+  const locate = async () => {
+    if (locating) return;
+    setLocating(true);
+    try {
+      if (Platform.OS !== 'android' || !NativeModules.ClinicLocation) throw Error('Choose your city manually.');
+      const permission = PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION;
+      if (await PermissionsAndroid.request(permission) !== PermissionsAndroid.RESULTS.GRANTED) throw Error('Allow location access or choose a city manually.');
+      p.setCity(await NativeModules.ClinicLocation.currentCity());
+    } catch (error) {
+      Alert.alert('Location unavailable', error instanceof Error ? error.message : 'Choose your city manually.');
+      setPicker(true);
+    } finally { setLocating(false); }
+  };
+  const specialties = [['General Medicine', Stethoscope], ['Cardiology', HeartPulse], ['Orthopedics', Bone], ['Gynecology', Heart], ['Pediatrics', Baby], ['Dermatology', Sparkles], ['ENT', Ear]] as const;
+  const section = (label: string, action?: () => void) => <View style={styles.homeBetween}><Text style={styles.sectionTitle}>{label}</Text>{action && <Pressable onPress={action}><Text style={styles.homeLink}>View all →</Text></Pressable>}</View>;
+  const cards = (rows: Doctor[]) => <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.homeRail}>
+    {rows.map(item => <Pressable key={item.id} accessibilityRole="button" style={styles.homeDoctor} onPress={() => { p.selectDoctor(item); nav.navigate('DoctorProfile'); }}>
+      <Avatar doctor size={46} /><View style={styles.tileBody}><Text numberOfLines={2} style={styles.homeName}>{item.name}</Text><Text numberOfLines={2} style={styles.tileSubtitle}>{item.specialty}</Text>{item.rating != null && <Text style={styles.homeLink}>★ {item.rating}</Text>}<Text style={styles.homeBook}>Book</Text></View>
+    </Pressable>)}
+  </ScrollView>;
+  const browseSpecialties = (large = false) => <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.homeRail}>
+    {specialties.map(([label, Icon]) => <Pressable key={label} accessibilityRole="button" onPress={() => find(label)} style={[styles.homeSpecialty, large && styles.homeSpecialtyLarge]}><Icon size={24} color="#006ba7" /><Text style={styles.segmentText}>{label}</Text></Pressable>)}
+  </ScrollView>;
+  return <Screen tab="Home" light header={<View style={styles.homeHeader}>
+    <View style={styles.homeBetween}>
+      <Pressable accessibilityLabel="Open menu" onPress={() => setMenu(!menu)}><MenuIcon size={24} color="#fff" /></Pressable>
+      <View style={styles.homeBrand}><Image source={require('../assets/pushkar-logo.png')} style={styles.homeLogo} resizeMode="contain" /><View><Text style={styles.homeBrandName}>Pushkar Clinic</Text><Text style={styles.homeBrandSub}>MULTI SPECIALITY CLINIC</Text></View></View>
+      <Pressable accessibilityLabel="Notifications" onPress={() => nav.navigate('Notifications')}><Bell size={23} color="#fff" />{Boolean(home.data?.unread_notifications) && <View style={styles.homeDot} />}</Pressable>
+      <Pressable accessibilityLabel="Account" onPress={() => nav.navigate('Account')}><UserRound size={24} color="#fff" /></Pressable>
+    </View>
+    <View style={styles.homeSearch}>
+      <Search size={20} color="#07598e" />
+      <TextInput accessibilityLabel="Search doctors and specialties" style={styles.homeSearchInput} placeholder="Search doctors, specialties…" placeholderTextColor="#526b83" value={search} onChangeText={setSearch} returnKeyType="search" onSubmitEditing={() => find(search)} />
+      <Pressable accessibilityLabel="Search" onPress={() => find(search)}><ChevronRight size={20} color="#07598e" /></Pressable>
+    </View>
+  </View>}>
+    {menu && <View style={styles.settingsGroup}><SettingRow title="Find clinics" icon={MapPin} onPress={() => nav.navigate('Clinics')} /><SettingRow title="Family members" icon={Users} onPress={() => nav.navigate('Family')} /><SettingRow title="Payments & invoices" icon={Receipt} onPress={() => nav.navigate('Invoices')} /></View>}
+    <View style={styles.homeBetween}>
+      <Pressable accessibilityRole="button" style={styles.homeLocation} onPress={() => setPicker(!picker)}><MapPin color="#0079ac" size={19} /><Text numberOfLines={1} style={[styles.homeName, styles.tileBody]}>{p.city || 'All locations'}</Text><ChevronDown color="#07598e" size={15} /></Pressable>
+      <Pressable accessibilityRole="button" style={styles.homeLocation} disabled={locating} onPress={() => void locate()}><LocateFixed color="#0079ac" size={19} /><Text style={styles.homeName}>{locating ? 'Locating…' : 'Current location'}</Text></Pressable>
+    </View>
+    {picker && <View style={styles.settingsGroup}>{['', ...cities].map(city => <SettingRow key={city || 'all'} title={city || 'All locations'} icon={MapPin} onPress={() => {p.setCity(city);setPicker(false);}} />)}</View>}
+    <View style={styles.homeHero}><View style={styles.tileBody}><Text style={styles.homeGreeting}>Hello,{'\n'}{p.profile?.name || 'welcome'}</Text><Text style={styles.homeName}>Take care of your health with Pushkar Clinic.</Text></View><Avatar doctor size={103} /></View>
+    <View style={styles.homeBetween}>{([
+      ['Book appointment', CalendarPlus, () => find()], ['Book visit', Stethoscope, () => nav.navigate('Clinics')], ['Live queue', HeartPulse, () => visit(true)],
+    ] as const).map(([label, Icon, action], index) => <Pressable key={label} accessibilityRole="button" onPress={action} style={[styles.homeQuick, index === 0 && styles.homePrimary]}><Icon size={22} color={index === 0 ? '#fff' : '#07598e'} /><Text style={[styles.homeName, styles.tileBody, index === 0 && styles.activeSegmentText]}>{label}</Text></Pressable>)}</View>
+    {section('Consult by specialty', () => find())}{browseSpecialties()}
+    {section(p.city ? 'Doctors in ' + p.city : 'Find a doctor near you', () => find())}
+    <DataState resource={doctors} />
+    {visible.length ? cards(visible.slice(0, 6)) : doctors.data && <Tile title="No doctors found for this location" />}
+    <View style={styles.homeBanner}><View style={styles.tileBody}><Text style={styles.homeBrandName}>Comprehensive Health Care</Text><Text style={styles.homeBrandSub}>For you and your family</Text></View><ClinicArt width={126} height={82} /></View>
+    {section('Upcoming appointment', () => nav.navigate('Appointments'))}<DataState resource={home} />
+    {appointment ? <Tile title={appointment.doctor_name ?? 'Upcoming visit'} subtitle={appointment.appointment_date + ' · ' + appointment.appointment_time + (appointment.queue_serial ? ' · Serial ' + appointment.queue_serial : '')} leading={<Avatar doctor size={44} />} onPress={() => visit()} /> : home.data && <Tile title="No upcoming appointments" onPress={() => find()} />}
+    {section('Our health services')}
+    <View style={styles.homeServices}>{([
+      ['OPD consultation', Stethoscope, () => find()], ['Diagnostics & tests', FlaskConical, () => nav.navigate('LabReports')], ['Specialist care', HeartPulse, () => find()], ['Clinic services', Users, () => nav.navigate('Clinics')],
+    ] as const).map(([label, Icon, action]) => <Pressable key={label} style={styles.homeQuick} onPress={action}><Icon color="#0079ac" size={20} /><Text style={[styles.homeName, styles.tileBody]}>{label}</Text></Pressable>)}</View>
+    <Tile title="Reports & medical records" subtitle="Prescriptions, lab reports and visit history" leading={<FileText color="#0079ac" size={26} />} onPress={() => nav.navigate('Records')} />
+    {section('Clinics near you', () => nav.navigate('Clinics'))}<DataState resource={clinics} />
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.homeRail}>{nearby.slice(0, 8).map(c => <Pressable key={c.id} style={styles.homeClinic} onPress={() => openClinic(c)}><ClinicArt width="100%" height={72} /><View style={styles.homeClinicText}><Text style={styles.homeName}>{c.name}</Text><Text style={styles.tileSubtitle}>{c.city}</Text></View></Pressable>)}</ScrollView>
+    {visible.length > 6 && <>{section('More doctors', () => find())}{cards(visible.slice(6, 12))}</>}
+    {section('Explore by specialty', () => find())}{browseSpecialties(true)}
+    {featured && <Tile title={featured.name} subtitle={[featured.address, featured.city].filter(Boolean).join(' · ')} leading={<MapPin color="#0079ac" size={23} />} onPress={() => openClinic(featured)} />}
+    {featured?.address && <Button secondary title="Get directions" icon={MapPin} onPress={() => void Linking.openURL('geo:0,0?q=' + encodeURIComponent([featured.name, featured.address, featured.city].filter(Boolean).join(', '))).catch(() => Alert.alert('Maps unavailable'))} />}
+    {featured?.phone && <Pressable accessibilityRole="button" style={styles.homeContact} onPress={() => void Linking.openURL('tel:' + featured.phone!.replace(/[^+0-9]/g, '')).catch(() => Alert.alert('Phone unavailable'))}><Phone size={23} color="#fff" /><View style={styles.tileBody}><Text style={styles.homeBrandName}>Contact the clinic</Text><Text style={styles.homeBrandSub}>{featured.phone}</Text></View><Text style={styles.homeBrandSub}>Call now →</Text></Pressable>}
+  </Screen>;
 }
+
 function Clinics() {
   const p = usePatient(),
     nav = useNavigation<Navigation>(),
@@ -593,12 +629,13 @@ function ClinicDetails() {
 function Doctors() {
   const p = usePatient(),
     nav = useNavigation<Navigation>(),
-    [search, setSearch] = useState(''),
-    [term, setTerm] = useState(''),
+    [search, setSearch] = useState(p.doctorSearch),
+    [term, setTerm] = useState(p.doctorSearch),
     r = useResource<{ data: Doctor[] }>(
       '/doctors' +
         query({
           q: term,
+          city: p.clinic ? undefined : p.city,
           clinic_id: p.clinic?.id,
           branch_id: p.branch || undefined,
         }),
@@ -609,6 +646,7 @@ function Doctors() {
   }, [search]);
   return (
     <Screen title="Find a doctor" light>
+      {!!p.city && !p.clinic && <Tile title={'Location: ' + p.city} subtitle="Tap to show all locations" onPress={() => p.setCity('')} />}
       <SearchBar
         placeholder="Search doctor or specialty"
         value={search}
@@ -1809,7 +1847,10 @@ export const liveScreens = Object.fromEntries(
       if (!p.ready)
         return (
           <View style={styles.loading}>
-            <ActivityIndicator color={colors.blue} />
+            {p.restoreError ? <View style={styles.formCard}>
+              <Text style={styles.muted}>{p.restoreError}</Text>
+              <Button title="Retry connection" onPress={p.retryRestore} />
+            </View> : <ActivityIndicator color={colors.blue} />}
           </View>
         );
       if (!p.signedIn && !publicScreens.has(key as ScreenName))
@@ -1832,6 +1873,32 @@ export const liveScreens = Object.fromEntries(
   ]),
 ) as unknown as Record<ScreenName, React.ComponentType>;
 const styles = StyleSheet.create({
+  homeHeader: { backgroundColor: '#065788', borderBottomLeftRadius: 25, borderBottomRightRadius: 25, gap: 10, paddingHorizontal: 16, paddingBottom: 12 },
+  homeBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7 },
+  homeBrand: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  homeLogo: { width: 47, height: 36 },
+  homeBrandName: { color: '#fff', fontSize: 17, fontWeight: '800' },
+  homeBrandSub: { color: '#e7f7ff', fontSize: 10, fontWeight: '700' },
+  homeDot: { position: 'absolute', right: 0, top: 0, width: 8, height: 8, borderRadius: 4, backgroundColor: '#ff334f' },
+  homeSearch: { borderRadius: 22, backgroundColor: '#f8fdff', paddingHorizontal: 13, minHeight: 42, alignItems: 'center', flexDirection: 'row', gap: 8 },
+  homeSearchInput: { flex: 1, color: '#102b45', fontSize: 14, paddingVertical: 7 },
+  homeLocation: { flex: 1, flexDirection: 'row', alignItems: 'center', padding: 9, gap: 6, borderRadius: 18, backgroundColor: '#e8f6ff' },
+  homeHero: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 15, paddingVertical: 9, backgroundColor: '#c0e9fb', borderRadius: 16 },
+  homeGreeting: { fontSize: 24, color: '#09234a', fontWeight: '900', marginBottom: 4 },
+  homeName: { fontSize: 13, fontWeight: '700', color: '#102b45' },
+  homeQuick: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6, padding: 8, minHeight: 53, backgroundColor: '#e0f3ff', borderRadius: 12, elevation: 1 },
+  homePrimary: { backgroundColor: '#00679e' },
+  homeLink: { fontSize: 12, fontWeight: '700', color: '#00679e' },
+  homeRail: { gap: 8, paddingBottom: 4 },
+  homeSpecialty: { width: 78, minHeight: 74, borderRadius: 12, backgroundColor: '#e4f4fd', alignItems: 'center', justifyContent: 'center', gap: 6, padding: 6 },
+  homeSpecialtyLarge: { width: 92, minHeight: 88 },
+  homeDoctor: { width: 175, padding: 8, borderRadius: 14, flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: '#fff', borderWidth: 1, borderColor: '#d6eaf7', elevation: 1 },
+  homeBook: { marginTop: 4, overflow: 'hidden', borderRadius: 8, textAlign: 'center', paddingVertical: 4, color: '#fff', backgroundColor: '#00679e', fontWeight: '700', fontSize: 12 },
+  homeBanner: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#00679e', overflow: 'hidden', borderRadius: 14, paddingLeft: 13 },
+  homeServices: { flexDirection: 'row', gap: 6 },
+  homeClinic: { width: 135, borderRadius: 13, overflow: 'hidden', backgroundColor: '#fff', borderWidth: 1, borderColor: '#d6eaf7' },
+  homeClinicText: { padding: 8 },
+  homeContact: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, backgroundColor: '#b72542', borderRadius: 13 },
   settingsGroup: { backgroundColor: '#fff', borderRadius: 15, borderWidth: 1, borderColor: '#e1ebf4', overflow: 'hidden' },
   settingRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#e1ebf4' },
   formCard: { backgroundColor: '#fff', padding: 14, borderRadius: 15, gap: 10 },

@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { ApiError } from './client';
 import { api } from './native';
 export type Profile = {
   id: string;
@@ -8,6 +9,7 @@ export type Profile = {
   sex?: string;
 };
 export type Clinic = {
+  logo_url?: string;
   id: string;
   name: string;
   description?: string;
@@ -19,6 +21,7 @@ export type Clinic = {
   branches?: { id: string; name: string }[];
 };
 export type Doctor = {
+  photo_url?: string;
   id: string;
   clinic_id: string;
   branch_ids: string[];
@@ -59,10 +62,14 @@ export type Quote = {
 export type Me = { profile: Profile; phone: string; self_profile_id: string };
 function usePatientState() {
   const [ready, setReady] = useState(false),
+    [restoreError, setRestoreError] = useState(''),
+    [restoreAttempt, setRestoreAttempt] = useState(0),
     [signedIn, setSignedIn] = useState(false),
     [me, setMe] = useState<Me | null>(null),
     [profile, setProfile] = useState<Profile | null>(null);
   const [clinic, setClinic] = useState<Clinic | null>(null),
+    [city, setCity] = useState(''),
+    [doctorSearch, setDoctorSearch] = useState(''),
     [doctor, setDoctor] = useState<Doctor | null>(null),
     [branch, setBranch] = useState(''),
     [appointment, setAppointment] = useState<Appointment | null>(null),
@@ -99,20 +106,23 @@ function usePatientState() {
   useEffect(() => {
     let alive = true;
     api.onExpired = reset;
+    setRestoreError('');
     api
       .restore()
       .then(async restored => {
         if (restored && alive) await loadMe();
-      })
-      .catch(() => {})
-      .finally(() => {
         if (alive) setReady(true);
+      })
+      .catch(error => {
+        if (!alive) return;
+        if (error instanceof ApiError && error.status === 401) setReady(true);
+        else setRestoreError('Could not reconnect. Check your internet connection and try again.');
       });
     return () => {
       alive = false;
       api.onExpired = () => {};
     };
-  }, []);
+  }, [restoreAttempt]);
   async function logout() {
     try {
       await api.request('/auth/logout', 'POST');
@@ -134,6 +144,12 @@ function usePatientState() {
     setProfile,
     loadMe,
     logout,
+    restoreError,
+    retryRestore: () => setRestoreAttempt(attempt => attempt + 1),
+    city,
+    setCity,
+    doctorSearch,
+    setDoctorSearch,
     clinic,
     setClinic,
     doctor,
