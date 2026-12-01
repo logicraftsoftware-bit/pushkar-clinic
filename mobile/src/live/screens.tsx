@@ -19,7 +19,7 @@ import {
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import Razorpay from 'react-native-razorpay';
 import QRCode from 'react-native-qrcode-svg';
-import { Bell, CalendarPlus, ClipboardList, FileText, HeartPulse, Receipt, Users, UserRound, CircleHelp } from 'lucide-react-native';
+import { Bell, CalendarPlus, FileText, HeartPulse, Receipt, Users, UserRound, CircleHelp } from 'lucide-react-native';
 import { Baby, Bone, ChevronDown, ChevronRight, Ear, FlaskConical, Heart, LocateFixed, MapPin, Menu as MenuIcon, Phone, Search, Sparkles, Stethoscope } from 'lucide-react-native';
 import { Button, Field, Screen, SearchBar } from '../components/ui';
 import { DateField } from '../components/DateField';
