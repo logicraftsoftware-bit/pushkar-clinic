@@ -3,7 +3,7 @@ import {queueRouter,publicQueueRouter} from './queue-router.mjs';
 import cors from 'cors';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { config } from './config.mjs';
 import { db, initializeMongo, transaction } from './database.mjs';
@@ -75,7 +75,7 @@ app.use(async(request,response,next)=>{
   next();
 });
 
-const loginSchema = z.object({ identifier: z.string().trim().min(3).max(200), password: z.string().min(8).max(200), portal: z.string().min(1).max(40) });
+const loginSchema = z.object({ identifier: z.string().trim().min(3).max(200), password: z.string().min(8).max(200), portal: z.string().min(1).max(40), mobile_session: z.boolean().optional() });
 async function rateLimit(request, response, next) {
   const window = Math.floor(Date.now() / 900000);
   const id = createHash('sha256').update(`${request.ip}:${window}`).digest('hex');
@@ -95,16 +95,40 @@ async function issueSession(account, audience, claims) {
     subject: account.id, expiresIn: duration*60, issuer: 'careframe-api', audience, algorithm: 'HS256',
   });
 }
+const mobileStaffToken = /^staff-mobile\.[A-Za-z0-9_-]{43}$/;
+const sessionDigest = token => createHash('sha256').update(token).digest('hex');
+async function issueMobileStaffSession(account, portal) {
+  const token = 'staff-mobile.' + randomBytes(32).toString('base64url');
+  await db.collection('sessions').insertOne({
+    _id: sessionDigest(token),
+    user_id: account.id, audience: 'careframe-portal', tenant_id: account.tenant_id,
+    branch_id: account.branch_id, role: account.role, portal,
+    version: account.session_version ?? 0, kind: 'mobile-staff', created_at: new Date(),
+  });
+  return token;
+}
 function authenticate(audience) {
   return async (request, response, next) => {
-    let claims;
-    try {
-      claims = jwt.verify(request.header('authorization')?.replace(/^Bearer\s+/i, '') ?? '', config.JWT_SECRET, {
-        issuer: 'careframe-api', audience, algorithms: ['HS256'],
+    let claims, session;
+    const token = request.header('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+    if (mobileStaffToken.test(token)) {
+      if (![audience].flat().includes('careframe-portal')) return response.status(401).json({ error: 'Invalid session.' });
+      session = await db.collection('sessions').findOne({
+        _id: sessionDigest(token), kind: 'mobile-staff', audience: 'careframe-portal',
       });
-    } catch { return response.status(401).json({ error: 'Session expired or invalid.' }); }
-    if (typeof claims !== 'object' || typeof claims.sub !== 'string' || typeof claims.jti !== 'string') return response.status(401).json({ error: 'Session expired or invalid.' });
-    const session = await db.collection('sessions').findOne({ _id: claims.jti, user_id: claims.sub, audience:claims.aud, expires_at: { $gt: new Date() } });
+      if (!session) return response.status(401).json({ error: 'Account access revoked.' });
+      claims = {
+        sub: session.user_id, jti: session._id, aud: session.audience,
+        tenantId: session.tenant_id, branchId: session.branch_id, role: session.role,
+        portal: session.portal, version: session.version,
+      };
+    } else {
+      try {
+        claims = jwt.verify(token, config.JWT_SECRET, { issuer: 'careframe-api', audience, algorithms: ['HS256'] });
+      } catch { return response.status(401).json({ error: 'Session expired or invalid.' }); }
+      if (typeof claims !== 'object' || typeof claims.sub !== 'string' || typeof claims.jti !== 'string') return response.status(401).json({ error: 'Session expired or invalid.' });
+      session = await db.collection('sessions').findOne({ _id: claims.jti, user_id: claims.sub, audience: claims.aud, expires_at: { $gt: new Date() } });
+    }
     const admin = claims.aud === 'careframe-superadmin',broker=claims.aud==='careframe-broker';
     let account = await db.collection(admin ? 'super_admin_users' : broker?'referral_partners':'users').findOne({ id: claims.sub, ...(admin ? {} : { tenant_id: claims.tenantId }) });
     if(broker&&account)account={...account,is_active:account.status==='Active',role:'broker',first_name:account.name,last_name:''};
@@ -152,6 +176,9 @@ app.get('/api/v1/admin/me', authenticate('careframe-superadmin'), (_request, res
 app.post('/api/v1/auth/login', rateLimit, async (request, response) => {
   const body = loginSchema.parse(request.body);
   const identifier = body.identifier.toLowerCase();
+  if (body.mobile_session && !['staff', 'doctor', 'receptionist'].includes(body.portal)) {
+    return response.status(401).json({ error: 'Mobile staff sign-in is for doctors and receptionists.' });
+  }
   if(body.portal==='broker'){
     const candidates=await db.collection('referral_partners').find({status:'Active',$or:[{phone:body.identifier},{email:identifier}]}).limit(2).toArray(),partner=candidates.length===1?candidates[0]:null,hospital=partner?await db.collection('hospitals').findOne({id:partner.tenant_id}):null,branch=partner?await db.collection('branches').findOne({tenant_id:partner.tenant_id,id:partner.branch_id,is_active:true}):null;
     if(!partner||!branch||!activeAccount({...partner,is_active:true},hospital)||!await verifyPassword(body.password,partner.password_hash))return response.status(401).json({error:'Invalid partner login or clinic access.'});
@@ -164,16 +191,24 @@ app.post('/api/v1/auth/login', rateLimit, async (request, response) => {
   const branch = account ? await db.collection('branches').findOne({ id: account.branch_id, tenant_id: account.tenant_id, is_active: true }) : null;
   const portal = authorizedPortal(account, body.portal);
   if (!account || !branch || !activeAccount(account, hospital) || !portal || !await hasActiveRole(account) || !await verifyPassword(body.password, account.password_hash)) return response.status(401).json({ error: 'Invalid login details, role, or hospital access.' });
+  if (body.mobile_session && !['doctor', 'receptionist'].includes(account.role)) {
+    return response.status(401).json({ error: 'Mobile staff sign-in is for doctors and receptionists.' });
+  }
   await subscriptionAccess(account.tenant_id);
-  const token = await issueSession(account, 'careframe-portal', { tenantId: account.tenant_id, branchId: account.branch_id, role: account.role, portal });
+  const persistent = !!body.mobile_session && !account.force_password_change;
+  const token = persistent ? await issueMobileStaffSession(account, portal)
+    : await issueSession(account, 'careframe-portal', { tenantId: account.tenant_id, branchId: account.branch_id, role: account.role, portal });
   const activityId = randomUUID();
   await db.collection('login_activity').insertOne({ id: activityId, tenant_id: account.tenant_id, user_id: account.id, role: account.role, branch_id: account.branch_id, login_status: 'Success', login_time: new Date() });
   const modules=await entitledModules(account.tenant_id);
-  response.json({ token, forcePasswordChange: Boolean(account.force_password_change), loginActivityId: activityId,
+  response.json({ token, persistent, forcePasswordChange: Boolean(account.force_password_change), loginActivityId: activityId,
     user: { id: account.id, name: `${account.first_name} ${account.last_name}`.trim(), email: account.email, phone: account.phone, role: account.role, portal },
     hospital: { id: hospital.id, name: hospital.name, code: hospital.code, logoUrl: hospital.logo_url ?? '', status: hospital.status, branchId: branch.id, branchName: branch.name, settings: hospital.settings ?? {} },
     modules: modules.map(row=>row.code),
   });
+});
+app.get('/api/v1/auth/mobile-session', authenticate('careframe-portal'), (_request, response) => {
+  response.set('Cache-Control', 'no-store').json({ active: true });
 });
 app.post('/api/v1/auth/change-password', authenticate('careframe-portal'), async (request, response) => {
   const body = z.object({ currentPassword: z.string().min(8).max(200), newPassword: z.string().min(12).max(200) }).parse(request.body);
@@ -188,6 +223,13 @@ app.post('/api/v1/auth/change-password', authenticate('careframe-portal'), async
     await db.collection('sessions').deleteMany({ user_id: account.id }, { session });
     await db.collection('audit_events').insertOne({ id: randomUUID(), tenant_id: account.tenant_id, actor_id: account.id, action: 'password_changed', created_at: new Date() }, { session });
   });
+  response.status(204).end();
+});
+// A device can revoke its own mobile token even after its clinic access is removed.
+app.post('/api/v1/auth/logout', async (request, response, next) => {
+  const token = request.header('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+  if (!mobileStaffToken.test(token)) return next();
+  await db.collection('sessions').deleteOne({ _id: sessionDigest(token), kind: 'mobile-staff' });
   response.status(204).end();
 });
 app.post('/api/v1/auth/logout', authenticate(['careframe-portal','careframe-broker']), async (_request, response) => {
