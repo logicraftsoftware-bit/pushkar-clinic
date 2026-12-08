@@ -210,6 +210,29 @@ app.post('/api/v1/auth/login', rateLimit, async (request, response) => {
 app.get('/api/v1/auth/mobile-session', authenticate('careframe-portal'), (_request, response) => {
   response.set('Cache-Control', 'no-store').json({ active: true });
 });
+app.get('/api/v1/auth/reception-profile', authenticate('careframe-portal'), (request, response) => {
+  const account = response.locals.account;
+  if (account.role !== 'receptionist') return response.status(403).json({ error: 'Reception access required.' });
+  response.json({ first_name: account.first_name, last_name: account.last_name, email: account.email, phone: account.phone });
+});
+app.patch('/api/v1/auth/reception-profile', authenticate('careframe-portal'), async (request, response) => {
+  const account = response.locals.account;
+  if (account.role !== 'receptionist') return response.status(403).json({ error: 'Reception access required.' });
+  const name = z.string().trim().min(1).max(80).regex(/^[\p{L}\p{M} .'-]+$/u);
+  const body = z.object({ first_name: name, last_name: name }).strict().parse(request.body);
+  await transaction(async session => {
+    await db.collection('users').updateOne({ id: account.id, tenant_id: account.tenant_id }, {
+      $set: { ...body, updated_at: new Date() },
+    }, { session });
+    await db.collection('staff_members').updateOne({ user_id: account.id, tenant_id: account.tenant_id }, {
+      $set: { ...body, updated_at: new Date() },
+    }, { session });
+    await db.collection('audit_events').insertOne({
+      id: randomUUID(), tenant_id: account.tenant_id, actor_id: account.id, action: 'reception_profile_updated', created_at: new Date(),
+    }, { session });
+  });
+  response.json({ ...body, email: account.email, phone: account.phone });
+});
 app.post('/api/v1/auth/change-password', authenticate('careframe-portal'), async (request, response) => {
   const body = z.object({ currentPassword: z.string().min(8).max(200), newPassword: z.string().min(12).max(200) }).parse(request.body);
   const account = response.locals.account;

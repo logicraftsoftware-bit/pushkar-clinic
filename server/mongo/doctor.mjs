@@ -8,6 +8,7 @@ import {scopeFor,requirePermission,writeAudit} from './access.mjs';
 import {consultationData,allergyConflicts,canonicalClinical} from './consultation-validation.mjs';
 import {combinedDiagnosticTests,comparableDiagnosticTests} from './diagnostic-workflow.mjs';
 import {laboratoryPrice,laboratoryTestAvailable} from './lab-branch-pricing.mjs';
+import {patientInput} from './patient-schema.mjs';
 import {hospitalDay} from './finance-ledger.mjs';
 const router=Router(),uuid=z.string().uuid(),failure=(message,status=400)=>Object.assign(new Error(message),{status});
 router.use((_request,response,next)=>{if(!['doctor','hospital_admin'].includes(response.locals.account.role))return response.status(403).json({error:'Doctor workspace access required.'});next();});
@@ -37,6 +38,37 @@ router.get('/patients/:id',requirePermission('patient.view'),async(request,respo
   const patient=await db.collection('patients').findOne({tenant_id,id:identity,deleted_at:null},{projection:{_id:0}});if(!patient)throw failure('Patient not found.',404);
   const appointments=await db.collection('clinical_appointments').find(await scopeFor(response,{patient_id:identity}),{projection:{_id:0}}).sort({appointment_date:-1}).toArray(),records=await db.collection('doctor_clinical_records').find(await scopeFor(response,{patient_id:identity}),{projection:{_id:0}}).sort({created_at:-1}).toArray();
   response.json({patient,appointments,records});
+});
+const consultationPatientFields = z.object(patientInput.shape).pick({
+  first_name:true,last_name:true,date_of_birth:true,sex:true,allergies:true,existing_conditions:true,current_medication:true,
+}).partial().strict();
+router.patch('/appointments/:id/patient-details',requirePermission('patient.view'),async(request,response)=>{
+  const appointmentId=uuid.parse(request.params.id);
+  const parsed=consultationPatientFields.parse(request.body);
+  const patch=Object.fromEntries(Object.keys(request.body).map(key=>[key,parsed[key]]));
+  if(!Object.keys(patch).length)throw failure('Enter a patient detail to update.');
+  const patient=await transaction(async session=>{
+    const visitFilter=await encounterScope(response,false,{id:appointmentId},session);
+    const visit=await db.collection('clinical_appointments').findOneAndUpdate(
+      {$and:[visitFilter,{status:'In Consultation',queue_skipped:{$ne:true}}]},
+      {$inc:{patient_edit_version:1}},
+      {session,returnDocument:'after'},
+    );
+    if(!visit)throw failure('Start the assigned consultation before editing patient details.',409);
+    const filter={tenant_id:visit.tenant_id,id:visit.patient_id,deleted_at:null};
+    const existing=await db.collection('patients').findOne(filter,{session});
+    if(!existing)throw failure('Patient not found.',404);
+    const fields={...patch};
+    if(fields.first_name!==undefined||fields.last_name!==undefined){
+      fields.normalized_name=[fields.first_name??existing.first_name,fields.last_name??existing.last_name].join(' ').toLowerCase().replace(/\s+/g,' ').trim();
+    }
+    const updated=await db.collection('patients').findOneAndUpdate(filter,{$set:{...fields,updated_at:new Date()}},{
+      session,returnDocument:'after',projection:{_id:0,first_name:1,last_name:1,date_of_birth:1,sex:1,allergies:1,existing_conditions:1,current_medication:1,phone:1,medical_record_number:1},
+    });
+    await writeAudit(response,'consultation_patient_details_updated',visit.patient_id,session,{appointment_id:appointmentId,fields:Object.keys(patch)});
+    return updated;
+  });
+  response.json(patient);
 });
 router.get('/print-template/opd-prescription',requirePermission('prescription.view'),async(_request,response)=>response.json(await db.collection('hospital_print_templates').findOne({tenant_id:response.locals.account.tenant_id,document_type:'opd-prescription'},{projection:{_id:0,header_image:1,footer_content:1}})??{header_image:'',footer_content:''}));
 router.get('/prescription-masters',requirePermission('prescription.view'),async(_request,response)=>{
