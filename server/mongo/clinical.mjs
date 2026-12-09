@@ -194,7 +194,8 @@ router.patch('/appointments/:id/check-in',requirePermission('appointment.update'
   const result=await transaction(async session=>{
     const filter=await scopeFor(response,{id:recordId},session),row=await db.collection('clinical_appointments').findOne(filter,{session});
     if(!row)throw failure('Appointment not found',404);
-    if(!['Booked','Confirmed'].includes(row.status))throw failure('This appointment can no longer be checked in.',409);
+    const startedByDoctor=row.doctor_started_before_check_in===true&&['Waiting','In Consultation','Present','Completed'].includes(row.status);
+    if(!startedByDoctor&&!['Booked','Confirmed'].includes(row.status))throw failure('This appointment can no longer be checked in.',409);
     let total=appointmentTotal(row),paid=cents(row.paid_amount),collected=0;
     const alreadyPaid=['Paid','Payment not required'].includes(row.payment_status);
     if(alreadyPaid&&input.payment)throw failure('Payment is already recorded.',409);
@@ -207,7 +208,7 @@ router.patch('/appointments/:id/check-in',requirePermission('appointment.update'
       if((due>0&&collected===0)||collected>due)throw failure('Payment must be greater than zero and cannot exceed the outstanding amount.');
       paid+=collected;row.payment_mode=input.payment.method;row.payment_reference=input.payment.reference;
     }
-    row.paid_amount=paid/100;row.payment_status=paymentStatus(total,paid);row.status='Checked In';row.updated_at=new Date();
+    row.paid_amount=paid/100;row.payment_status=paymentStatus(total,paid);if(startedByDoctor)delete row.doctor_started_before_check_in;else row.status='Checked In';row.updated_at=new Date();
     const {_id,...saved}=row;
     await db.collection('clinical_appointments').replaceOne(filter,saved,{session});
     await receipt(response,saved,collected,`OPD-CHECKIN-${row.id}`,session);
