@@ -194,7 +194,7 @@ router.patch('/appointments/:id/check-in',requirePermission('appointment.update'
   const result=await transaction(async session=>{
     const filter=await scopeFor(response,{id:recordId},session),row=await db.collection('clinical_appointments').findOne(filter,{session});
     if(!row)throw failure('Appointment not found',404);
-    const startedByDoctor=row.doctor_started_before_check_in===true&&['Waiting','In Consultation','Present','Completed'].includes(row.status);
+    const startedByDoctor=row.doctor_started_before_check_in===true&&['Checked In','Waiting','In Consultation','Present','Completed'].includes(row.status);
     if(!startedByDoctor&&!['Booked','Confirmed'].includes(row.status))throw failure('This appointment can no longer be checked in.',409);
     let total=appointmentTotal(row),paid=cents(row.paid_amount),collected=0;
     const alreadyPaid=['Paid','Payment not required'].includes(row.payment_status);

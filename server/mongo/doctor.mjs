@@ -79,15 +79,20 @@ router.get('/prescription-masters',requirePermission('prescription.view'),async(
 });
 
 router.patch('/appointments/:id/status',requirePermission('appointment.update'),async(request,response)=>{
-  const status=z.enum(['Present','Absent','Waiting','Skip']).parse(request.body?.status),identity=uuid.parse(request.params.id);
+  const status=z.enum(['Check In','Present','Absent','Waiting','Skip']).parse(request.body?.status),identity=uuid.parse(request.params.id);
   const saved=await transaction(async session=>{
     const filter=await encounterScope(response,false,{id:identity},session),row=await db.collection('clinical_appointments').findOne(filter,{session});
     if(!row)throw failure('Appointment not found in your queue.',404);
-    const doctorStart=status==='Present'&&['Booked','Confirmed'].includes(row.status);
-    if(doctorStart&&row.appointment_date!==hospitalDay())throw failure('Only today’s booked appointments can be started directly.',409);
-    if(!doctorStart&&!['Checked In','Waiting','In Consultation','Present','Absent'].includes(row.status))throw failure('This appointment cannot change attendance in its current status.',409);
+    if(status==='Check In'){
+      if(row.status==='Checked In'){const {_id,...saved}=row;return saved;}
+      if(!['Booked','Confirmed'].includes(row.status)||row.appointment_date!==hospitalDay())throw failure('Select a booked or confirmed appointment for today.',409);
+      const updated=await db.collection('clinical_appointments').findOneAndUpdate(filter,{$set:{status:'Checked In',doctor_started_before_check_in:true,updated_at:new Date()}},{session,returnDocument:'after',projection:{_id:0}});
+      await writeAudit(response,'appointment_checked_in_by_doctor',identity,session);
+      return updated;
+    }
+    if(!['Checked In','Waiting','In Consultation','Present','Absent'].includes(row.status))throw failure('Check in the patient before changing their attendance.',409);
     const timing=status==='Present'?await beginQueueVisit(row,session):{queue_skipped:status==='Skip'};
-    const updated=await db.collection('clinical_appointments').findOneAndUpdate(filter,{$set:{...timing,...(doctorStart?{doctor_started_before_check_in:true}:{}),status:status==='Absent'?'No Show':status==='Present'?'In Consultation':'Waiting',updated_at:new Date()}},{session,returnDocument:'after',projection:{_id:0}});
+    const updated=await db.collection('clinical_appointments').findOneAndUpdate(filter,{$set:{...timing,status:status==='Absent'?'No Show':status==='Present'?'In Consultation':'Waiting',updated_at:new Date()}},{session,returnDocument:'after',projection:{_id:0}});
     await writeAudit(response,status==='Skip'?'patient_skipped':status==='Present'?'patient_presented':'doctor_attendance_updated',identity,session,{status:updated.status});return updated;
   });response.json(saved);
 });
