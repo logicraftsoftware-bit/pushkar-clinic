@@ -20,6 +20,7 @@ import {
 const address = z
   .object({
     line: z.string().max(300).prefault(''),
+    line2: z.string().max(300).optional(),
     city: z.string().max(100).prefault(''),
     state: z.string().max(100).prefault(''),
     pin: z
@@ -50,6 +51,8 @@ export const profileInput = z
       .prefault(null),
     sex: z.enum(['Male', 'Female', 'Other']).prefault('Other'),
     address: address.prefault({}),
+    email: z.string().email().max(200).or(z.literal('')).optional(),
+    contact_phone: z.string().regex(/^\+?[0-9]{10,15}$/).or(z.literal('')).optional(),
     emergency_contact: z
       .object({
         name: z.string().max(160).prefault(''),
@@ -193,7 +196,7 @@ export function registerProfiles(router) {
         id: a.id,
         phone: a.phone,
         self_profile_id: a.self_profile_id,
-        profile: safeProfile(await accountProfile(a)),
+        profile: { email: a.email ?? '', ...safeProfile(await accountProfile(a)) },
         preferences: a.preferences,
         created_at: a.created_at,
       });
@@ -295,7 +298,7 @@ export function registerProfiles(router) {
             'Spouse',
             'Child',
             'Parent',
-            'Sibling',
+            'Sibling', 'Mother', 'Father', 'Sister', 'Brother',
             'Other',
           ]),
           consent: z.literal(true),
@@ -333,7 +336,7 @@ export function registerProfiles(router) {
         .partial()
         .extend({
           relationship: z
-            .enum(['Spouse', 'Child', 'Parent', 'Sibling', 'Other'])
+            .enum(['Spouse', 'Child', 'Parent', 'Sibling', 'Mother', 'Father', 'Sister', 'Brother', 'Other'])
             .optional(),
         })
         .strict(),

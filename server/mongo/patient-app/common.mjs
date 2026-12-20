@@ -77,6 +77,8 @@ export const profileFields = [
   'emergency_contact',
   'relationship',
   'photo_upload_id',
+  'email',
+  'contact_phone',
   'created_at',
   'updated_at',
 ];
